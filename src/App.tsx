@@ -22,6 +22,7 @@ import {
   runHybridMeterInference,
   ServerProsodyResponse,
 } from './services/h5Parser';
+import { matchVersesToMeters } from './services/persianProsody';
 import { 
   decodeAndExtractFeatures, 
   ExtractedAudioFeatures, 
@@ -88,40 +89,46 @@ export default function App() {
       const { features } = await decodeAndExtractFeatures(blob);
       setAudioFeatures(features);
 
-      // مرحله ۲: ارسال صوت واقعی (یا متن نمونه) به موتور تحلیل عروضی
+      // مرحله ۲: تحلیل عروضی کاملاً درون‌مرورگر (بدون نیاز به سرور)
       let prosodyResponse: ServerProsodyResponse | null = null;
 
       if (sampleHintVerses && sampleHintVerses.length > 0 && !verseTextOverride) {
-        // برای دکمه‌های نمونه پیش‌فرض، تقطیع قطعی روی ابیات معتبر اجرا می‌شود
         setProcessingStep('در حال تقطیع عروضی شعر نمونه و تطبیق با جدول ۱۵۲ وزن...');
         await new Promise(r => setTimeout(r, 350));
+      } else if (verseTextOverride) {
+        setProcessingStep('در حال تقطیع عروضی متن ویرایش‌شده و تطبیق با جدول ۱۵۲ وزن...');
+        const verses = verseTextOverride
+          .split(/[\n\/]+/)
+          .map(v => v.trim())
+          .filter(Boolean);
+        const matches = matchVersesToMeters(verses);
+        if (matches.length > 0) {
+          const best = matches[0];
+          prosodyResponse = {
+            available: true,
+            analysis: {
+              isSpeechDetected: true,
+              transcribedVerses: verses,
+              matchedFolderCode: best.code,
+              meterPattern: best.meter.pattern,
+              bahr: best.meter.bahr,
+              scansionSyllables: best.meter.syllables,
+              confidence: best.score,
+              topCandidateCodes: matches.slice(0, 5).map(m => ({
+                folderCode: m.code,
+                meterPattern: m.meter.pattern,
+                probability: m.score,
+              })),
+            },
+          };
+          setServerProsody(prosodyResponse);
+        }
       } else {
-        setProcessingStep(
-          `در حال شنیدن دقیق شعر و تقطیع عروضی با مدل ${model.format.toUpperCase()} و موتور عروض...`
-        );
-        const base64Audio = await blobToBase64(blob);
-        const res = await fetch('/api/analyze-prosody', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            audioBase64: verseTextOverride ? undefined : base64Audio,
-            mimeType: blob.type || 'audio/webm',
-            verseTextOverride,
-          }),
-        });
-
-        const data: ServerProsodyResponse = await res.json();
-        if (!res.ok || !data?.available) {
-          throw new Error(data?.error || 'خطا در تحلیل صوتی سرور. لطفاً دوباره تلاش کنید.');
-        }
-
-        if (data.analysis && data.analysis.isSpeechDetected === false && !verseTextOverride) {
-          throw new Error('در فایل صوتی ارسالی کلام یا خوانش شعر فارسی واضحی شناسایی نشد. لطفاً با صدای رسا یک یا دو بیت بخوانید.');
-        }
-
-        prosodyResponse = data;
-        setServerProsody(data);
+        // فایل صوتی بدون متن: از ویژگی‌های ریتمیک صوت استفاده می‌شود
+        setProcessingStep('در حال تحلیل ریتم و ضرباهنگ صوت...');
+        await new Promise(r => setTimeout(r, 250));
       }
+
 
       // مرحله ۳: تلفیق خروجی صوتی و موتور تقطیع قطعی ۱۵۲ وزن
       setProcessingStep('در حال تطبیق نهایی کد پوشه و افاعیل عروضی...');
